@@ -1,0 +1,5 @@
+dist/
+**/target/
+server-files/
+*.p12
+*.crt
