@@ -18,11 +18,15 @@ final class FileStore {
         return dir.resolve(uploadId + ".sdf");
     }
 
-    /** Xóa tệp mồ côi (tải dở khi Server tắt). Chỉ đụng tới tệp .sdf do Server tạo. */
+    Path resolve(String fileName) {
+        return dir.resolve(Path.of(fileName).getFileName().toString()).normalize();
+    }
+
+    /** Xóa tệp mồ côi; CSDL chỉ lưu tên, không lưu đường dẫn tuyệt đối. */
     void deleteOrphans(Set<String> referenced) throws IOException {
         try (DirectoryStream<Path> files = Files.newDirectoryStream(dir, "*.sdf")) {
             for (Path file : files) {
-                if (!referenced.contains(file.toString())) Files.delete(file);
+                if (!referenced.contains(file.getFileName().toString())) Files.delete(file);
             }
         }
     }

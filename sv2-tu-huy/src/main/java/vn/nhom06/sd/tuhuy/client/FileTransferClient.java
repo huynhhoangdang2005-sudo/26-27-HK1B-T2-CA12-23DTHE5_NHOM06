@@ -42,7 +42,9 @@ public final class FileTransferClient {
         byte[] buffer = new byte[TransferLimits.PLAIN_CHUNK];
         long read = 0;
         long sent = 0;
-        try (InputStream in = Files.newInputStream(file)) {
+        boolean completed = false;
+        try {
+            try (InputStream in = Files.newInputStream(file)) {
             long index = 0;
             boolean last;
             do {
@@ -58,10 +60,21 @@ public final class FileTransferClient {
                 sent += chunk.length;
                 progress.update(sent, total);
             } while (!last);
-        }
-        Packet done = server.request(PacketType.FILE_END, EMPTY,
-                "uploadId", uploadId, "sha256", HexFormat.of().formatHex(digest.digest()));
-        return done.require("messageId");
+            }
+            Packet done = server.request(PacketType.FILE_END, EMPTY,
+                    "uploadId", uploadId, "sha256", HexFormat.of().formatHex(digest.digest()));
+            String messageId = done.require("messageId");
+            completed = true;
+            return messageId;
+        } finally {
+            if (!completed) {
+                try {
+                    server.request(PacketType.FILE_CANCEL, EMPTY, "uploadId", uploadId);
+                } catch (IOException ignored) {
+                    // Kết nối đã hỏng thì phiên Server cũng sẽ tự dọn upload dở.
+                }
+            }
+    }
     }
 
     /**

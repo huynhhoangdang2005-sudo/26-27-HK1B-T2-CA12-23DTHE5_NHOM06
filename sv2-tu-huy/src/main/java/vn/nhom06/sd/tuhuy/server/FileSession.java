@@ -62,6 +62,7 @@ final class FileSession implements UserFiles {
             case FILE_CHUNK -> chunk(req);
             case FILE_END -> end(req);
             case FILE_DOWNLOAD -> download(req);
+            case FILE_CANCEL -> cancel(req);
             default -> throw new RequestException("BAD_REQUEST", "Không phải gói truyền tệp");
         };
     }
@@ -95,6 +96,7 @@ final class FileSession implements UserFiles {
         byte[] data = req.body();
         if (req.requireLong("offset") != u.received || data.length == 0
                 || data.length > TransferLimits.CIPHER_CHUNK || u.received + data.length > u.size) {
+            abort(req.require("uploadId"));
             throw new RequestException("BAD_REQUEST", "Khối dữ liệu không hợp lệ");
         }
         u.out.write(data);
@@ -116,7 +118,7 @@ final class FileSession implements UserFiles {
                 throw new RequestException("CORRUPT", "Tệp bị lỗi khi truyền (sai mã băm)");
             }
             String id = messages.addFile(userId, u.recipient, u.ttl, u.envelope,
-                    u.path.toString(), u.size, actual);
+                    u.path.getFileName().toString(), u.size, actual);
             stored = true;
             return ok(req).put("messageId", id);
         } finally {
@@ -137,7 +139,7 @@ final class FileSession implements UserFiles {
             throw new RequestException("BAD_REQUEST", "Vị trí đọc không hợp lệ");
         }
         byte[] data = new byte[(int) Math.min(TransferLimits.CIPHER_CHUNK, file.size() - offset)];
-        Path path = Path.of(file.path());
+        Path path = store.resolve(file.path());
         if (!Files.exists(path)) {
             downloads.remove(messageId);
             throw new RequestException("NOT_FOUND", "Tệp đã bị hủy");
@@ -154,6 +156,18 @@ final class FileSession implements UserFiles {
         Upload u = uploads.get(id);
         if (u == null) throw new RequestException("NOT_FOUND", "Không có lượt tải lên này");
         return u;
+    }
+
+    private Packet cancel(Packet req) throws RequestException, IOException {
+        abort(req.require("uploadId"));
+        return ok(req);
+    }
+
+    private void abort(String id) throws RequestException, IOException {
+        Upload u = uploads.remove(id);
+        if (u == null) return;
+        u.out.close();
+        Files.deleteIfExists(u.path);
     }
 
     @Override

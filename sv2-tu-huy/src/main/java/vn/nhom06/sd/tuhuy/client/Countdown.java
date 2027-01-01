@@ -43,6 +43,11 @@ public final class Countdown implements AutoCloseable {
         deadlines.remove(messageId);
     }
 
+    /** Trả về true nếu còn ít nhất một nội dung đang trong thời gian tự hủy. */
+    public boolean hasActive() {
+        return !deadlines.isEmpty();
+    }
+
     private void check() {
         long now = System.nanoTime();
         deadlines.forEach((id, deadline) -> {
