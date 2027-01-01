@@ -3,6 +3,7 @@ package vn.nhom06.sd.server.db;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Types;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -16,6 +17,8 @@ public final class MessageDao {
     public record StoredFile(String path, long size) {}
     public record Timer(String id, long expiresAtMs) {}
     public record Notice(String type, String messageId) {}
+    public record History(String id, long senderId, long recipientId, int ttl,
+                          String kind, long fileSize, String sha256, boolean opened) {}
 
     private final Database db;
 
@@ -63,14 +66,33 @@ public final class MessageDao {
         });
     }
 
+    public List<History> historyFor(long userId) throws SQLException {
+        return db.query(c -> {
+            try (PreparedStatement s = c.prepareStatement(
+                    "SELECT id,sender_id,recipient_id,ttl_seconds,kind,file_size,sha256,opened_at_ms "
+                    + "FROM messages WHERE sender_id=? OR recipient_id=? ORDER BY created_at_ms")) {
+                s.setLong(1, userId);
+                s.setLong(2, userId);
+                try (ResultSet r = s.executeQuery()) {
+                    List<History> list = new ArrayList<>();
+                    while (r.next()) list.add(new History(r.getString(1), r.getLong(2), r.getLong(3),
+                            r.getInt(4), r.getString(5), r.getLong(6), r.getString(7), r.getObject(8) != null));
+                    return list;
+                }
+            }
+        });
+    }
+
     /** Tệp chưa mở, chỉ trả về cho đúng người nhận. */
     public Optional<StoredFile> findFile(String id, long recipient) throws SQLException {
         return db.query(c -> {
             try (PreparedStatement s = c.prepareStatement(
                     "SELECT file_path,file_size FROM messages "
-                    + "WHERE id=? AND recipient_id=? AND kind='FILE' AND opened_at_ms IS NULL")) {
+                    + "WHERE id=? AND kind='FILE' AND "
+                    + "(sender_id=? OR (recipient_id=? AND (opened_at_ms IS NULL OR ttl_seconds=0)))")) {
                 s.setString(1, id);
                 s.setLong(2, recipient);
+                s.setLong(3, recipient);
                 try (ResultSet r = s.executeQuery()) {
                     return r.next() ? Optional.of(new StoredFile(r.getString(1), r.getLong(2)))
                             : Optional.empty();
@@ -91,7 +113,7 @@ public final class MessageDao {
         });
     }
 
-    /** Xem một lần: chỉ đúng người nhận, chỉ khi chưa mở. FOR UPDATE chặn hai lần mở đồng thời. */
+    /** TTL=0 cho phép mở lại; các tin tự hủy vẫn chỉ mở một lần. */
     public Optional<Opened> open(String id, long recipient) throws SQLException {
         return db.transaction(c -> {
             long sender;
@@ -100,9 +122,11 @@ public final class MessageDao {
             int ttl;
             try (PreparedStatement s = c.prepareStatement(
                     "SELECT sender_id,kind,content,ttl_seconds FROM messages "
-                    + "WHERE id=? AND recipient_id=? AND opened_at_ms IS NULL FOR UPDATE")) {
+                    + "WHERE id=? AND "
+                    + "(sender_id=? OR (recipient_id=? AND (opened_at_ms IS NULL OR ttl_seconds=0))) FOR UPDATE")) {
                 s.setString(1, id);
                 s.setLong(2, recipient);
+                s.setLong(3, recipient);
                 try (ResultSet r = s.executeQuery()) {
                     if (!r.next()) return Optional.empty();
                     sender = r.getLong(1);
@@ -112,11 +136,12 @@ public final class MessageDao {
                 }
             }
             long now = System.currentTimeMillis();
-            long expires = now + ttl * 1000L;
+            long expires = ttl == 0 ? 0 : now + ttl * 1000L;
             try (PreparedStatement s = c.prepareStatement(
                     "UPDATE messages SET opened_at_ms=?, expires_at_ms=? WHERE id=?")) {
                 s.setLong(1, now);
-                s.setLong(2, expires);
+                if (expires == 0) s.setNull(2, Types.BIGINT);
+                else s.setLong(2, expires);
                 s.setString(3, id);
                 s.executeUpdate();
             }
@@ -175,27 +200,31 @@ public final class MessageDao {
         });
     }
 
-    public List<Notice> takeNotices(long userId) throws SQLException {
-        return db.transaction(c -> {
+    public List<Notice> pendingNotices(long userId) throws SQLException {
+        return db.query(c -> {
             List<Notice> list = new ArrayList<>();
-            List<Long> ids = new ArrayList<>();
             try (PreparedStatement s = c.prepareStatement(
-                    "SELECT id,type,message_id FROM notices WHERE user_id=? ORDER BY id FOR UPDATE")) {
+                    "SELECT type,message_id FROM notices WHERE user_id=? ORDER BY id")) {
                 s.setLong(1, userId);
                 try (ResultSet r = s.executeQuery()) {
                     while (r.next()) {
-                        ids.add(r.getLong(1));
-                        list.add(new Notice(r.getString(2), r.getString(3)));
+                        list.add(new Notice(r.getString(1), r.getString(2)));
                     }
                 }
             }
-            try (PreparedStatement s = c.prepareStatement("DELETE FROM notices WHERE id=?")) {
-                for (long id : ids) {
-                    s.setLong(1, id);
-                    s.executeUpdate();
-                }
-            }
             return list;
+        });
+    }
+
+    public void acknowledgeNotice(long userId, String type, String messageId) throws SQLException {
+        db.query(c -> {
+            try (PreparedStatement s = c.prepareStatement(
+                    "DELETE FROM notices WHERE user_id=? AND type=? AND message_id=?")) {
+                s.setLong(1, userId);
+                s.setString(2, type);
+                s.setString(3, messageId);
+                return s.executeUpdate();
+            }
         });
     }
 }

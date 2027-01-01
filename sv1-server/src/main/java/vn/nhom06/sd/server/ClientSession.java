@@ -31,26 +31,29 @@ import java.util.logging.Logger;
 final class ClientSession implements Runnable {
     private static final Logger LOG = Logger.getLogger(ClientSession.class.getName());
     private static final int IDLE_TIMEOUT_MS = 90_000;   // Client gửi PING mỗi 30 giây
+    private static final int UNAUTH_TIMEOUT_MS = 60_000;
 
     private record Principal(long id, String username, String displayName) {}
 
     private final Socket socket;
     private final ChatServer server;
+    private final String peerIp;
     private final BlockingQueue<Packet> queue = new LinkedBlockingQueue<>(1024);
     private final AtomicBoolean closed = new AtomicBoolean();
     private volatile Principal me;
     private volatile Thread writer;
     private UserFiles files;   // chỉ luồng đọc dùng
 
-    ClientSession(Socket socket, ChatServer server) {
+    ClientSession(Socket socket, ChatServer server, String peerIp) {
         this.socket = socket;
         this.server = server;
+        this.peerIp = peerIp;
     }
 
     @Override
     public void run() {
         try {
-            socket.setSoTimeout(IDLE_TIMEOUT_MS);
+            socket.setSoTimeout(UNAUTH_TIMEOUT_MS);
             // Với TLS, close() có thể chờ luồng ghi đang kẹt vì mạng chậm; giới hạn 1 giây.
             socket.setSoLinger(true, 1);
             DataInputStream in = new DataInputStream(new BufferedInputStream(socket.getInputStream()));
@@ -67,7 +70,7 @@ final class ClientSession implements Runnable {
         } finally {
             closeFiles();
             close();
-            server.releaseSlot();
+            server.releaseSlot(peerIp);
         }
     }
 
@@ -137,7 +140,10 @@ final class ClientSession implements Runnable {
 
     private void dispatch(Packet req) throws RequestException, SQLException, IOException {
         switch (req.type()) {
-            case PING -> send(ok(req));
+            case PING -> {
+                if (me == null) throw new RequestException("UNAUTHENTICATED", "Chưa đăng nhập");
+                send(ok(req));
+            }
             case REGISTER -> {
                 long id = server.auth.register(req.require("username"), req.require("password"),
                         req.require("displayName"), req.require("publicKey"), req.require("privateKey"));
@@ -179,12 +185,16 @@ final class ClientSession implements Runnable {
                 send(ok(req).put("messageId", id));
             }
             case OPEN_MESSAGE -> send(server.messages.open(p.id(), req.require("messageId"), req.requestId()));
-            case FILE_OFFER, FILE_CHUNK, FILE_END, FILE_DOWNLOAD -> send(files.handle(req));
+            case FILE_OFFER, FILE_CHUNK, FILE_END, FILE_DOWNLOAD, FILE_CANCEL -> send(files.handle(req));
+            case NOTICE_ACK -> {
+                server.messages.acknowledgeNotice(p.id(), req.require("type"), req.require("messageId"));
+                send(ok(req));
+            }
             default -> throw new RequestException("BAD_REQUEST", "Client không được gửi loại gói này");
         }
     }
 
-    private void login(Packet req) throws RequestException, SQLException {
+    private void login(Packet req) throws RequestException, SQLException, IOException {
         if (me != null) throw new RequestException("ALREADY_LOGGED_IN", "Kết nối này đã đăng nhập");
         UserDao.User user;
         try {
@@ -194,6 +204,7 @@ final class ClientSession implements Runnable {
             throw e;
         }
         files = server.extension.openFor(user.id());
+        socket.setSoTimeout(IDLE_TIMEOUT_MS);
         send(ok(req).put("userId", user.id()).put("displayName", user.displayName())
                 .put("publicKey", user.publicKey()).put("privateKey", user.privateKeyEnc()));
         me = new Principal(user.id(), user.username(), user.displayName());
@@ -203,6 +214,7 @@ final class ClientSession implements Runnable {
             return;
         }
         server.messages.deliverPending(user.id(), this::sendBacklog);
+        server.messages.deliverHistory(user.id(), this::sendBacklog);
     }
 
     /** Mỗi dòng: id TAB username TAB tên hiển thị TAB true/false. */

@@ -21,7 +21,10 @@ public final class ServerMain {
     public static void main(String[] args) throws Exception {
         String url = env("SD_DB_URL",
                 "jdbc:mysql://127.0.0.1:3306/sd_app?useSSL=false&allowPublicKeyRetrieval=true");
-        Database db = new Database(url, env("SD_DB_USER", "sd"), env("SD_DB_PASSWORD", ""));
+        // NetBeans Maven đôi khi không kế thừa environment của Terminal; cho phép
+        // truyền mật khẩu bằng -Dsd.db.password trong cấu hình Run.
+        Database db = new Database(url, env("SD_DB_USER", "sd"),
+                envOrProperty("SD_DB_PASSWORD", "sd.db.password", ""));
         ServerExtension extension = ServiceLoader.load(ServerExtension.class).findFirst()
                 .orElseThrow(() -> new IllegalStateException(
                         "Thiếu phần truyền tệp và tự hủy: thêm sv2-tu-huy.jar vào classpath"));
@@ -53,5 +56,12 @@ public final class ServerMain {
     private static String env(String name, String fallback) {
         String v = System.getenv(name);
         return v == null || v.isBlank() ? fallback : v;
+    }
+
+    private static String envOrProperty(String envName, String propertyName, String fallback) {
+        String value = System.getenv(envName);
+        if (value != null && !value.isBlank()) return value;
+        value = System.getProperty(propertyName);
+        return value == null || value.isBlank() ? fallback : value;
     }
 }

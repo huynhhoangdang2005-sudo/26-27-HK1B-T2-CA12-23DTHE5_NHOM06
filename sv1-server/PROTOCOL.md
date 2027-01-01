@@ -32,6 +32,8 @@ Khi bật TLS, khung không đổi, chỉ được bọc trong TLS.
 | FILE_CHUNK (31) | uploadId, offset; body = một khối, tối đa 32KB + 16 | OK: received |
 | FILE_END (32) | uploadId, sha256 (bản mã) | OK: messageId |
 | FILE_DOWNLOAD (33) | messageId, offset | OK; body = khối tiếp theo |
+| FILE_CANCEL (34) | uploadId | OK; hủy lượt tải lên dở |
+| NOTICE_ACK (35) | type, messageId | OK; xác nhận đã nhận thông báo |
 
 `password` là chuỗi Client dẫn xuất từ mật khẩu bằng PBKDF2, không phải mật khẩu thật.
 
@@ -47,6 +49,7 @@ SERVER_ERROR.
 | NEW_MESSAGE (21) | messageId, from, ttl, kind; tệp thêm size, sha256 | có tin mới, hoặc tin chưa mở khi đăng nhập |
 | SEEN (24) | messageId | người nhận đã mở (gửi cho người gửi) |
 | EXPIRED (25) | messageId | đã hủy (gửi cho cả hai) |
+| HISTORY (27) | messageId, from, to, ttl, kind, mine; tệp thêm size, sha256 | lịch sử tin còn trên Server |
 
 ## Quy tắc cho Client
 

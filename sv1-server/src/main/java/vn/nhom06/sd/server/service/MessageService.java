@@ -41,10 +41,11 @@ public final class MessageService {
         }
     }
 
-    /** Kiểm tra người nhận và thời gian tự hủy trước khi nhận nội dung. */
+    /** TTL = 0 nghĩa là lưu trên Server, không tự hủy. */
     public void checkTarget(long sender, long recipient, long ttl) throws SQLException, RequestException {
-        if (ttl < MIN_TTL || ttl > MAX_TTL) {
-            throw new RequestException("BAD_REQUEST", "Thời gian tự hủy từ " + MIN_TTL + " đến " + MAX_TTL + " giây");
+        if ((ttl != 0 && ttl < MIN_TTL) || ttl > MAX_TTL) {
+            throw new RequestException("BAD_REQUEST", "TTL phải bằng 0 (lưu Server) hoặc từ "
+                    + MIN_TTL + " đến " + MAX_TTL + " giây");
         }
         if (recipient == sender || users.findById(recipient).isEmpty()) {
             throw new RequestException("NOT_FOUND", "Người nhận không hợp lệ");
@@ -84,9 +85,9 @@ public final class MessageService {
 
     public Packet open(long userId, String messageId, int requestId) throws SQLException, RequestException {
         MessageDao.Opened m = messages.open(messageId, userId).orElseThrow(MessageService::gone);
-        long remaining = m.expiresAtMs() - System.currentTimeMillis();
-        scheduler.schedule(messageId, remaining);
-        notifyUser(m.senderId(), PacketType.SEEN, messageId);
+        long remaining = m.expiresAtMs() == 0 ? 0 : m.expiresAtMs() - System.currentTimeMillis();
+        if (m.expiresAtMs() != 0) scheduler.schedule(messageId, remaining);
+        if (userId != m.senderId()) notifyUser(m.senderId(), PacketType.SEEN, messageId);
         // Gửi TTL còn lại (giây), không gửi giờ tuyệt đối để tránh lệch đồng hồ.
         return new Packet(PacketType.MESSAGE_CONTENT, requestId)
                 .put("messageId", messageId)
@@ -102,7 +103,8 @@ public final class MessageService {
         MessageDao.Destroyed d = destroyed.get();
         if (d.filePath() != null) {
             try {
-                Files.deleteIfExists(Path.of(d.filePath()));
+            Path dir = Path.of(System.getenv().getOrDefault("SD_FILE_DIR", "server-files"));
+            Files.deleteIfExists(dir.resolve(d.filePath()).normalize());
             } catch (IOException e) {
                 // Bản ghi đã xóa; tệp còn sót sẽ được dọn khi Server khởi động lại.
                 LOG.log(Level.WARNING, "Cannot delete file of message " + messageId, e);
@@ -117,9 +119,24 @@ public final class MessageService {
         for (MessageDao.Pending p : messages.pendingFor(userId)) {
             to.accept(newMessage(p.id(), p.senderId(), p.ttl(), p.kind(), p.fileSize(), p.sha256()));
         }
-        for (MessageDao.Notice n : messages.takeNotices(userId)) {
+        for (MessageDao.Notice n : messages.pendingNotices(userId)) {
             to.accept(new Packet(PacketType.valueOf(n.type()), 0).put("messageId", n.messageId()));
         }
+    }
+
+    public void deliverHistory(long userId, Consumer<Packet> to) throws SQLException {
+        for (MessageDao.History h : messages.historyFor(userId)) {
+            Packet p = new Packet(PacketType.HISTORY, 0)
+                    .put("messageId", h.id()).put("from", h.senderId()).put("to", h.recipientId())
+                    .put("ttl", h.ttl()).put("kind", h.kind())
+                    .put("mine", h.senderId() == userId).put("opened", h.opened());
+            if ("FILE".equals(h.kind())) p.put("size", h.fileSize()).put("sha256", h.sha256());
+            to.accept(p);
+        }
+    }
+
+    public void acknowledgeNotice(long userId, String type, String messageId) throws SQLException {
+        messages.acknowledgeNotice(userId, type, messageId);
     }
 
     private void notifyUser(long userId, PacketType type, String messageId) {
